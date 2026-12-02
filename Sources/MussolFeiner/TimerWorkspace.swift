@@ -168,8 +168,11 @@ private struct ChronographDial: View {
             let center = CGPoint(x: size.width / 2, y: size.height / 2)
             let radius = min(size.width, size.height) / 2 - 1
             func point(_ unit: Double, _ distance: CGFloat) -> CGPoint {
-                let angle = unit * 2 * .pi - .pi / 2
-                return CGPoint(x: center.x + cos(angle) * distance, y: center.y + sin(angle) * distance)
+                let angle = CGFloat(unit) * 2 * .pi - .pi / 2
+                return CGPoint(
+                    x: center.x + CoreGraphics.cos(angle) * distance,
+                    y: center.y + CoreGraphics.sin(angle) * distance
+                )
             }
             context.fill(Path(ellipseIn: CGRect(x: 0, y: 0, width: size.width, height: size.height)),
                          with: .color(.white.opacity(0.09)))
