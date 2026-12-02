@@ -9,9 +9,9 @@ final class TimeTrackingStoreTests: XCTestCase {
         let store = try TimeTrackingStore(storageURL: location)
         let start = Date(timeIntervalSince1970: 10_000)
 
-        XCTAssertNil(try store.startTimer(projectCode: "one", workMode: .deepWork, at: start))
+        XCTAssertNil(try store.startTimer(projectCode: "ONE", workMode: .deepWork, at: start))
         let switchedEntry = try store.startTimer(
-            projectCode: "two",
+            projectCode: "TWO",
             workMode: .shallowWork,
             at: start.addingTimeInterval(3_600)
         )
@@ -39,13 +39,13 @@ final class TimeTrackingStoreTests: XCTestCase {
         do {
             let store = try TimeTrackingStore(storageURL: location)
             _ = try store.addEntry(
-                projectCode: "old",
+                projectCode: "OLD",
                 workMode: .passiveMeeting,
                 start: start.addingTimeInterval(-600),
                 end: start,
                 focusScore: 2
             )
-            _ = try store.startTimer(projectCode: "new", workMode: .activeMeeting, at: start)
+            _ = try store.startTimer(projectCode: "NEW", workMode: .activeMeeting, at: start)
         }
 
         let restored = try TimeTrackingStore(storageURL: location)
@@ -67,7 +67,7 @@ final class TimeTrackingStoreTests: XCTestCase {
         let store = try TimeTrackingStore(storageURL: temporaryStorageURL())
         let start = Date(timeIntervalSince1970: 30_000)
         let original = try store.addEntry(
-            projectCode: "mix",
+            projectCode: "MIX",
             workMode: .shallowWork,
             start: start,
             end: start.addingTimeInterval(600)
@@ -76,7 +76,7 @@ final class TimeTrackingStoreTests: XCTestCase {
 
         let updated = try store.updateEntry(
             id: original.id,
-            projectCode: "hom",
+            projectCode: "HOM",
             workMode: .deepWork,
             start: start,
             end: start.addingTimeInterval(1_200),
@@ -96,11 +96,11 @@ final class TimeTrackingStoreTests: XCTestCase {
     func testFailedSwitchDoesNotReplaceActiveTimer() throws {
         let store = try TimeTrackingStore(storageURL: temporaryStorageURL())
         let start = Date(timeIntervalSince1970: 40_000)
-        _ = try store.startTimer(projectCode: "one", workMode: .deepWork, at: start)
+        _ = try store.startTimer(projectCode: "ONE", workMode: .deepWork, at: start)
 
         XCTAssertThrowsError(
             try store.startTimer(
-                projectCode: "two",
+                projectCode: "TWO",
                 workMode: .shallowWork,
                 at: start.addingTimeInterval(-1)
             )

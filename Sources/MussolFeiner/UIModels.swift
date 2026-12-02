@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 
 enum UIWorkMode: String, CaseIterable, Identifiable, Codable {
     case deepWork
@@ -32,6 +33,33 @@ enum UIWorkMode: String, CaseIterable, Identifiable, Codable {
         case .shallowWork: return "#0690A8"
         case .activeMeeting: return "#D6281F"
         case .passiveMeeting: return "#5C3885"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .deepWork: return "sparkles"
+        case .shallowWork: return "square.stack.3d.up"
+        case .activeMeeting: return "person.2"
+        case .passiveMeeting: return "headphones"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .deepWork: return "Deep work"
+        case .shallowWork: return "Admin"
+        case .activeMeeting: return "Meeting"
+        case .passiveMeeting: return "Listening"
+        }
+    }
+
+    var explanation: String {
+        switch self {
+        case .deepWork: return "Uninterrupted work that needs your full attention."
+        case .shallowWork: return "Email, planning and tasks you can pick up and put down."
+        case .activeMeeting: return "A conversation where you actively contribute."
+        case .passiveMeeting: return "A meeting or session where you mostly listen."
         }
     }
 }
@@ -108,9 +136,48 @@ struct WeeklyFocusPoint: Identifiable {
 
 extension String {
     var projectCode: String {
-        let letters = uppercased().unicodeScalars.filter { CharacterSet.letters.contains($0) }
-        return String(String.UnicodeScalarView(letters).prefix(3))
+        trimmingCharacters(in: .whitespacesAndNewlines)
     }
+
+    var menuBarProjectName: String {
+        let singleLine = split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        return singleLine.count > 18 ? String(singleLine.prefix(17)) + "…" : singleLine
+    }
+}
+
+/// Only the small clock labels observe this object, never the analytics workspace.
+/// Wall-clock time remains accurate while no UI is ticking or the Mac is asleep.
+@MainActor
+final class ElapsedClock: ObservableObject {
+    @Published private(set) var elapsed: TimeInterval = 0
+    private var startedAt: Date?
+    private var timer: Timer?
+    var isTicking: Bool { timer != nil }
+    var currentElapsed: TimeInterval { startedAt.map { max(0, Date().timeIntervalSince($0)) } ?? 0 }
+
+    func configure(startedAt: Date?, visible: Bool) {
+        self.startedAt = startedAt
+        refresh()
+        guard startedAt != nil && visible else {
+            timer?.invalidate()
+            timer = nil
+            return
+        }
+        guard timer == nil else { return }
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.refresh() }
+        }
+        timer.tolerance = 0.2
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
+    }
+
+    private func refresh() {
+        let next = currentElapsed
+        if elapsed != next { elapsed = next }
+    }
+
+    deinit { timer?.invalidate() }
 }
 
 extension Calendar {

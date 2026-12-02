@@ -43,11 +43,12 @@ public enum TimeTrackingValidationError: Error, Equatable, LocalizedError, Senda
     case invalidFocusScore(Int)
     case entryNotFound(UUID)
     case noActiveTimer
+    case invalidElapsedTime
 
     public var errorDescription: String? {
         switch self {
         case .invalidProjectCode:
-            return "Project code must contain exactly three letters."
+            return "Enter a project name."
         case .endPrecedesStart:
             return "End time cannot precede start time."
         case .invalidFocusScore:
@@ -56,18 +57,18 @@ public enum TimeTrackingValidationError: Error, Equatable, LocalizedError, Senda
             return "The time entry could not be found."
         case .noActiveTimer:
             return "There is no active timer."
+        case .invalidElapsedTime:
+            return "Enter a duration such as 25m, 1h 30m or 1:30, up to seven days."
         }
     }
 }
 
 public enum ProjectCode {
-    /// Trims surrounding whitespace, then uppercases and validates an exact three-letter code.
+    /// Keeps the stored field name for compatibility with existing backups.
+    /// Project names are free-form; only surrounding whitespace is removed.
     public static func normalize(_ rawValue: String) throws -> String {
-        let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        let normalized = trimmed.uppercased(with: Locale(identifier: "en_US_POSIX"))
-
-        guard normalized.count == 3,
-              normalized.unicodeScalars.allSatisfy({ CharacterSet.letters.contains($0) }) else {
+        let normalized = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalized.isEmpty else {
             throw TimeTrackingValidationError.invalidProjectCode(rawValue)
         }
 

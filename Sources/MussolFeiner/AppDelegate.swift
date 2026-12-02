@@ -7,19 +7,27 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 @MainActor
-final class MussolFeinerAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
+final class MussolFeinerAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSWindowDelegate {
     private var statusItem: NSStatusItem!
     private let popover = NSPopover()
     private var analyticsWindow: NSWindow?
     private var settingsWindow: NSWindow?
     private var model: TrackerViewModel!
     private var cancellables: Set<AnyCancellable> = []
+    private let hotKey = GlobalHotKeyManager()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         configureMainMenu()
 
         do {
-            model = TrackerViewModel(store: try TimeTrackingStore())
+            let args = ProcessInfo.processInfo.arguments
+            let storage: URL
+            if let index = args.firstIndex(of: "--data-file"), args.indices.contains(index + 1) {
+                storage = URL(fileURLWithPath: args[index + 1])
+            } else { storage = TimeTrackingStore.defaultStorageURL }
+            let preferences = storage == TimeTrackingStore.defaultStorageURL
+                ? UserDefaults.standard : UserDefaults(suiteName: "MussolFeiner.UXTesting")!
+            model = TrackerViewModel(store: try TimeTrackingStore(storageURL: storage), defaults: preferences)
         } catch {
             let alert = NSAlert(error: error)
             alert.messageText = "Mussol Feiner could not open its local data."
@@ -30,19 +38,27 @@ final class MussolFeinerAppDelegate: NSObject, NSApplicationDelegate, NSPopoverD
         }
 
         configureStatusItem()
-        configurePopover()
         bindModel()
         updateStatusItem()
-        // Wait until the first run-loop turn so an accessory app can safely
-        // create and focus its initial window.
-        DispatchQueue.main.async { [weak self] in
-            self?.showAnalytics()
+        let hotKeyStatus = hotKey.register { [weak self] in
+            Task { @MainActor [weak self] in self?.togglePopover() }
+        }
+        if hotKeyStatus != 0 {
+            NSLog("Mussol Feiner: global shortcut unavailable (%d)", hotKeyStatus)
+        }
+        // Stay in the menu bar. SwiftUI windows are created only when requested.
+        if ProcessInfo.processInfo.arguments.contains("--workspace") {
+            DispatchQueue.main.async { [weak self] in self?.showAnalytics() }
         }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        showAnalytics()
+        togglePopover()
         return true
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        hotKey.unregister()
     }
 
     private func configureStatusItem() {
@@ -51,17 +67,16 @@ final class MussolFeinerAppDelegate: NSObject, NSApplicationDelegate, NSPopoverD
         button.target = self
         button.action = #selector(togglePopover)
         button.sendAction(on: [.leftMouseUp, .rightMouseUp])
-        button.imagePosition = .noImage
-        button.toolTip = "Mussol Feiner"
+        button.image = OwlMark.menu
+        button.imagePosition = .imageLeading
+        button.toolTip = "Mussol Feiner · Quick timer ⌃⌥M"
         button.setAccessibilityLabel("Mussol Feiner timer")
     }
 
     private func configurePopover() {
         popover.behavior = .transient
-        popover.animates = true
+        popover.animates = false
         popover.delegate = self
-        popover.appearance = NSAppearance(named: .aqua)
-        popover.contentSize = NSSize(width: 340, height: 446)
         let controller = NSHostingController(
             rootView: MenuBarPopoverView(
                 model: model,
@@ -70,20 +85,27 @@ final class MussolFeinerAppDelegate: NSObject, NSApplicationDelegate, NSPopoverD
                 quit: { NSApp.terminate(nil) }
             )
         )
-        controller.view.appearance = NSAppearance(named: .aqua)
         popover.contentViewController = controller
+        popover.contentSize = controller.view.fittingSize
     }
 
     private func bindModel() {
-        Publishers.CombineLatest3(model.$activeTimer, model.$elapsed, model.$modeColorHexes)
+        model.$appearancePreference
+            .sink { value in
+                NSApp.appearance = value == "light" ? NSAppearance(named: .aqua)
+                    : value == "dark" ? NSAppearance(named: .darkAqua) : nil
+            }
+            .store(in: &cancellables)
+        Publishers.CombineLatest3(model.$activeTimer, model.$modeColorHexes, model.$showElapsedInMenuBar)
             .receive(on: RunLoop.main)
             .sink { [weak self] _, _, _ in self?.updateStatusItem() }
             .store(in: &cancellables)
 
-        model.$pendingFocusEntryID
+        model.clock.$elapsed
             .receive(on: RunLoop.main)
-            .sink { [weak self] pendingID in
-                self?.popover.contentSize = NSSize(width: 340, height: pendingID == nil ? 446 : 562)
+            .sink { [weak self] _ in
+                guard let self, self.model.showElapsedInMenuBar else { return }
+                self.updateStatusItem()
             }
             .store(in: &cancellables)
     }
@@ -94,11 +116,17 @@ final class MussolFeinerAppDelegate: NSObject, NSApplicationDelegate, NSPopoverD
         let text: String
         if let active = model.activeTimer {
             modeColor = NSColor(model.color(for: active.mode))
-            text = " \(active.projectCode) \(formatClock(model.elapsed))"
+            let seconds = max(0, Int(model.elapsed))
+            let menuBarClock = String(format: "%02d:%02d", seconds / 60, seconds % 60)
+            text = model.showElapsedInMenuBar
+                ? " \(active.projectCode.menuBarProjectName) \(menuBarClock)"
+                : " \(active.projectCode.menuBarProjectName)"
+            button.toolTip = "\(active.projectCode) · \(active.mode.label) · Quick timer ⌃⌥M"
             button.setAccessibilityValue("\(active.mode.label), project \(active.projectCode), \(formatClock(model.elapsed))")
         } else {
+            button.toolTip = "Mussol Feiner · Quick timer ⌃⌥M"
             modeColor = .secondaryLabelColor
-            text = " 00:00:00"
+            text = model.showElapsedInMenuBar ? " 00:00" : ""
             button.setAccessibilityValue("No active timer")
         }
 
@@ -125,12 +153,36 @@ final class MussolFeinerAppDelegate: NSObject, NSApplicationDelegate, NSPopoverD
             return
         }
         guard let button = statusItem.button else { return }
+        if popover.contentViewController == nil { configurePopover() }
+        model.setPopoverVisible(true)
+        NSApp.activate(ignoringOtherApps: true)
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
     }
 
     func popoverDidShow(_ notification: Notification) {
         model.requestProjectFieldFocus()
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        model.setPopoverVisible(false)
+        popover.contentViewController = nil
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow else { return }
+        if window === analyticsWindow {
+            model.setWorkspaceVisible(false)
+            analyticsWindow = nil
+        } else if window === settingsWindow {
+            settingsWindow = nil
+        }
+        DispatchQueue.main.async { window.contentViewController = nil }
+    }
+
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, window === analyticsWindow else { return }
+        model.setWorkspaceVisible(window.occlusionState.contains(.visible))
     }
 
     @objc func showAnalytics() {
@@ -143,16 +195,17 @@ final class MussolFeinerAppDelegate: NSObject, NSApplicationDelegate, NSPopoverD
             let controller = NSHostingController(rootView: root)
             let window = NSWindow(contentViewController: controller)
             window.title = "Mussol Feiner"
-            window.appearance = NSAppearance(named: .aqua)
             window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
-            window.setContentSize(NSSize(width: 980, height: 760))
-            window.minSize = NSSize(width: 820, height: 640)
+            window.setContentSize(NSSize(width: 1100, height: 780))
+            window.minSize = NSSize(width: 980, height: 680)
             window.isReleasedWhenClosed = false
+            window.delegate = self
             window.center()
             window.setFrameAutosaveName("MussolFeinerAnalyticsWindow")
             analyticsWindow = window
         }
         analyticsWindow?.makeKeyAndOrderFront(nil)
+        model.setWorkspaceVisible(true)
         NSApp.activate(ignoringOtherApps: true)
     }
 
@@ -166,10 +219,10 @@ final class MussolFeinerAppDelegate: NSObject, NSApplicationDelegate, NSPopoverD
             let controller = NSHostingController(rootView: root)
             let window = NSWindow(contentViewController: controller)
             window.title = "Mussol Feiner Settings"
-            window.appearance = NSAppearance(named: .aqua)
             window.styleMask = [.titled, .closable]
-            window.setContentSize(NSSize(width: 480, height: 440))
+            window.setContentSize(controller.view.fittingSize)
             window.isReleasedWhenClosed = false
+            window.delegate = self
             window.center()
             settingsWindow = window
         }
@@ -248,6 +301,7 @@ final class MussolFeinerAppDelegate: NSObject, NSApplicationDelegate, NSPopoverD
 
         let appItem = NSMenuItem()
         let appMenu = NSMenu(title: "Mussol Feiner")
+        appMenu.addItem(menuItem(title: "Quick Timer", action: #selector(togglePopover), key: "t", modifiers: [.command, .shift], target: self))
         appMenu.addItem(menuItem(title: "Open Analytics", action: #selector(showAnalytics), key: "o", target: self))
         appMenu.addItem(menuItem(title: "Settings…", action: #selector(showSettings), key: ",", target: self))
         appMenu.addItem(.separator())

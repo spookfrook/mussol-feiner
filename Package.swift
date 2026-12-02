@@ -20,6 +20,7 @@ let package = Package(
             dependencies: ["MussolFeinerCore"],
             linkerSettings: [
                 .linkedFramework("AppKit"),
+                .linkedFramework("Carbon"),
                 .linkedFramework("Charts"),
                 .linkedFramework("SwiftUI"),
                 .linkedFramework("UniformTypeIdentifiers")

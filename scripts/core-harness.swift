@@ -27,14 +27,14 @@ enum MussolFeinerCoreHarness {
         try expect(store.activeTimer == nil, "Store should start without an active timer")
 
         let firstSwitch = try store.startTimer(
-            projectCode: "one",
+            projectCode: "ONE",
             workMode: .deepWork,
             at: monday
         )
         try expect(firstSwitch == nil, "First start should not create a completed entry")
 
         let completedDeep = try store.startTimer(
-            projectCode: "two",
+            projectCode: "TWO",
             workMode: .activeMeeting,
             at: monday.addingTimeInterval(3_600)
         )
@@ -48,7 +48,7 @@ enum MussolFeinerCoreHarness {
         try expect(completedMeeting?.projectCode == "TWO", "Stop should complete the active timer")
 
         _ = try store.addEntry(
-            projectCode: "tri",
+            projectCode: "TRI",
             workMode: .shallowWork,
             start: monday.addingTimeInterval(5_400),
             end: monday.addingTimeInterval(7_200),
@@ -99,17 +99,67 @@ enum MussolFeinerCoreHarness {
 
         do {
             _ = try TimeEntry(
-                projectCode: "A1B",
+                projectCode: " \n\t ",
                 workMode: .deepWork,
                 start: monday,
                 end: monday.addingTimeInterval(60)
             )
-            throw HarnessFailure.expectation("Project codes with digits must be rejected")
+            throw HarnessFailure.expectation("Blank project names must be rejected")
         } catch TimeTrackingValidationError.invalidProjectCode {
             // Expected.
         }
 
-        print("MussolFeinerCore harness passed")
+        for (text, seconds) in ["25m": 1500.0, "1h 30m": 5400, "1:30": 5400, "01:30:05": 5405, "5": 300, "0": 0, "15s": 15] {
+            try expect(ElapsedTimeParser.parse(text) == seconds, "Duration parsing failed for \(text)")
+        }
+        for text in ["", "-5m", "1:60", "1:20:70", "abc", "2h garbage", "99999999h", "1.5m", ":30"] {
+            try expect(ElapsedTimeParser.parse(text) == nil, "Invalid duration accepted: \(text)")
+        }
+        let editStore = try TimeTrackingStore(storageURL: root.appendingPathComponent("edit.json"))
+        _ = try editStore.startTimer(projectCode: "ONE", workMode: .deepWork, at: monday)
+        try editStore.updateActiveElapsed(1500, at: monday)
+        try expect(editStore.entries.isEmpty, "Adjusting elapsed time must not split the session")
+        try expect(editStore.activeTimer?.start == monday.addingTimeInterval(-1500), "Elapsed adjustment incorrect")
+        let editReloaded = try TimeTrackingStore(storageURL: editStore.storageURL)
+        try expect(editReloaded.activeTimer == editStore.activeTimer, "Corrected timer did not survive reload")
+        for invalid in [-1.0, Double.nan, Double.infinity, 8.0 * 86400] {
+            do {
+                try editStore.updateActiveElapsed(invalid, at: monday)
+                throw HarnessFailure.expectation("Invalid elapsed correction accepted")
+            } catch TimeTrackingValidationError.invalidElapsedTime { }
+        }
+        try expect(editStore.activeTimer == editReloaded.activeTimer, "Invalid correction changed timer")
+        let completed = try editStore.stopTimer(at: monday.addingTimeInterval(60))!
+        try expect(completed.duration == 1560, "Corrected timer duration lost on stop")
+        do {
+            try editStore.updateActiveElapsed(30, at: monday)
+            throw HarnessFailure.expectation("Correction accepted without a running timer")
+        } catch TimeTrackingValidationError.noActiveTimer { }
+        try editStore.delete(id: completed.id)
+        try editStore.add(completed)
+        let undoReloaded = try TimeTrackingStore(storageURL: editStore.storageURL)
+        try expect(undoReloaded.entries == [completed], "Undo did not restore the original entry identity")
+
+        let names = ["A", "Mussol Feiner 2", "Diseño 🦉 | web, \"v3\"", "日常"]
+        let namesStore = try TimeTrackingStore(storageURL: root.appendingPathComponent("names.json"))
+        for (index, name) in names.enumerated() {
+            let start = monday.addingTimeInterval(Double(index * 60))
+            _ = try namesStore.startTimer(projectCode: "  \(name)  ", workMode: .deepWork, at: start)
+            let restored = try TimeTrackingStore(storageURL: namesStore.storageURL)
+            try expect(restored.activeTimer?.projectCode == name, "Project name changed during active recovery")
+            _ = try namesStore.stopTimer(at: start.addingTimeInterval(30))
+        }
+        let namesReloaded = try TimeTrackingStore(storageURL: namesStore.storageURL)
+        try expect(Set(namesReloaded.entries.map(\.projectCode)) == Set(names), "Free-form names lost on reload")
+        let namesJSON = try DataExporter.data(for: namesReloaded.entries, format: .json)
+        let namesDecoded = try DataExporter.decodeJSON(namesJSON)
+        try expect(Set(namesDecoded.map(\.projectCode)) == Set(names), "Names lost in JSON export")
+        let namesCSV = try DataExporter.string(for: namesReloaded.entries, format: .csv)
+        try expect(namesCSV.contains("\"Diseño 🦉 | web, \"\"v3\"\"\""), "Names not escaped in CSV")
+        let namesMD = try DataExporter.string(for: namesReloaded.entries, format: .markdown)
+        try expect(namesMD.contains("Diseño 🦉 \\| web"), "Names not escaped in Markdown")
+
+        print("MussolFeinerCore harness passed, including duration correction, recovery and undo")
     }
 
     private static func expect(_ condition: @autoclosure () -> Bool, _ message: String) throws {

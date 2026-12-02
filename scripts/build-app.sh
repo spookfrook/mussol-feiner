@@ -8,7 +8,8 @@ APP="$ROOT/dist/Mussol Feiner.app"
 CONTENTS="$APP/Contents"
 MACOS="$CONTENTS/MacOS"
 RESOURCES="$CONTENTS/Resources"
-ICON_SOURCE="$ROOT/assets/mussol-feiner-icon.png"
+ICON_SOURCE="$ROOT/assets/identity/mussol-dock.png"
+BRAND_SOURCE="$ROOT/assets/identity/mussol-master.png"
 ICONSET="$ROOT/.build/MussolFeiner.iconset"
 RELEASE_DIR="$ROOT/.build/release"
 BINARY="$RELEASE_DIR/mussol-feiner"
@@ -29,9 +30,10 @@ for arch in "${ARCH_LIST[@]}"; do
     -parse-as-library \
     -sdk "$SDK" \
     -target "$arch-apple-macos13.0" \
-    -O \
+    -Osize \
     -whole-module-optimization \
     -framework AppKit \
+    -framework Carbon \
     -framework Charts \
     -framework SwiftUI \
     -framework UniformTypeIdentifiers \
@@ -53,7 +55,7 @@ cp "$BINARY" "$MACOS/mussol-feiner"
 cp "$ROOT/Support/Info.plist" "$CONTENTS/Info.plist"
 
 if [[ -f "$ICON_SOURCE" ]]; then
-  cp "$ICON_SOURCE" "$RESOURCES/mussol-feiner-icon.png"
+  sips -z 256 256 "$BRAND_SOURCE" --out "$RESOURCES/mussol-feiner-icon.png" >/dev/null
   rm -rf "$ICONSET"
   mkdir -p "$ICONSET"
   sips -z 16 16 "$ICON_SOURCE" --out "$ICONSET/icon_16x16.png" >/dev/null

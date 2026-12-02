@@ -9,11 +9,26 @@ import SwiftUI
 final class TrackerViewModel: ObservableObject {
     @Published private(set) var entries: [UIEntry] = []
     @Published private(set) var activeTimer: UIActiveTimer?
-    @Published private(set) var elapsed: TimeInterval = 0
+    let clock = ElapsedClock()
+    var elapsed: TimeInterval { clock.currentElapsed }
+    @Published private(set) var recentProjects: [String] = []
     @Published var pendingFocusEntryID: UUID?
     @Published var alertMessage: String?
     @Published private(set) var modeColorHexes: [UIWorkMode: String]
     @Published private(set) var popoverFocusRequest = 0
+    @Published private(set) var favoriteCodes: [String]
+    @Published private(set) var lastDeletedEntry: TimeEntry?
+    @Published var inputProject = ""
+    @Published var inputMode: UIWorkMode = .deepWork
+    @Published var appearancePreference: String {
+        didSet { defaults.set(appearancePreference, forKey: "appearancePreference") }
+    }
+    @Published var showElapsedInMenuBar: Bool {
+        didSet {
+            defaults.set(showElapsedInMenuBar, forKey: Self.showElapsedInMenuBarDefaultsKey)
+            updateClockVisibility()
+        }
+    }
 
     let store: TimeTrackingStore
 
@@ -21,14 +36,19 @@ final class TrackerViewModel: ObservableObject {
     private let defaults: UserDefaults
     private var cancellables: Set<AnyCancellable> = []
     private var queuedFocusEntryIDs: [UUID] = []
+    private var popoverVisible = false
+    private var workspaceVisible = false
 
     init(store: TimeTrackingStore, defaults: UserDefaults = .standard) {
         self.store = store
         self.defaults = defaults
+        self.favoriteCodes = defaults.stringArray(forKey: "favoriteProjectCodes") ?? []
+        self.appearancePreference = defaults.string(forKey: "appearancePreference") ?? "system"
         self.modeColorHexes = Dictionary(uniqueKeysWithValues: UIWorkMode.allCases.map { mode in
             let key = Self.colorDefaultsKey(for: mode)
             return (mode, defaults.string(forKey: key) ?? mode.defaultColorHex)
         })
+        self.showElapsedInMenuBar = defaults.object(forKey: Self.showElapsedInMenuBarDefaultsKey) as? Bool ?? false
 
         store.objectWillChange
             .receive(on: RunLoop.main)
@@ -37,24 +57,42 @@ final class TrackerViewModel: ObservableObject {
             }
             .store(in: &cancellables)
 
-        Timer.publish(every: 1, on: .main, in: .common)
-            .autoconnect()
-            .sink { [weak self] now in self?.updateElapsed(at: now) }
-            .store(in: &cancellables)
-
         synchronizeFromStore()
+        clock.$elapsed
+            .map { _ in Int(Date().timeIntervalSince1970 / 60) }
+            .removeDuplicates()
+            .sink { [weak self] _ in
+                guard let self, self.workspaceVisible else { return }
+                self.objectWillChange.send()
+            }
+            .store(in: &cancellables)
+        inputProject = activeTimer?.projectCode ?? entries.first?.projectCode ?? ""
+        inputMode = activeTimer?.mode ?? entries.first?.mode ?? .deepWork
     }
 
-    func startTimer(projectCode: String, mode: UIWorkMode) {
+    func startTimer(projectCode: String, mode: UIWorkMode, elapsedText: String = "") {
+        alertMessage = nil
         do {
+            let now = Date()
+            var start = now
+            if !elapsedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                guard activeTimer == nil, let seconds = ElapsedTimeParser.parse(elapsedText) else {
+                    throw TimeTrackingValidationError.invalidElapsedTime
+                }
+                start = now.addingTimeInterval(-seconds)
+            }
+            // Double-clicking a recent project must not split an identical running session.
+            if activeTimer?.projectCode == projectCode.projectCode && activeTimer?.mode == mode { return }
             if let stopped = try store.startTimer(
                 projectCode: projectCode.projectCode,
                 workMode: coreMode(mode),
-                at: Date()
+                at: start
             ) {
                 enqueueFocusPrompt(for: stopped.id)
             }
             synchronizeFromStore()
+            inputProject = projectCode.projectCode
+            inputMode = mode
         } catch {
             present(error)
         }
@@ -65,6 +103,7 @@ final class TrackerViewModel: ObservableObject {
     }
 
     func stopTimer() {
+        alertMessage = nil
         do {
             if let stopped = try store.stopTimer(at: Date(), focusScore: nil) {
                 enqueueFocusPrompt(for: stopped.id)
@@ -103,9 +142,10 @@ final class TrackerViewModel: ObservableObject {
     }
 
     func save(_ draft: EntryDraft) {
+        alertMessage = nil
         let code = draft.projectCode.projectCode
-        guard code.count == 3 else {
-            alertMessage = "Project code must be exactly three letters."
+        guard !code.isEmpty else {
+            alertMessage = "Enter a project name."
             return
         }
         guard draft.endDate > draft.startDate else {
@@ -141,13 +181,55 @@ final class TrackerViewModel: ObservableObject {
 
     func delete(_ entry: UIEntry) {
         do {
+            let original = store.entries.first { $0.id == entry.id }
             try store.delete(id: entry.id)
+            lastDeletedEntry = original
             queuedFocusEntryIDs.removeAll(where: { $0 == entry.id })
             if pendingFocusEntryID == entry.id { advanceFocusPrompt() }
             synchronizeFromStore()
         } catch {
             present(error)
         }
+    }
+
+    func undoDelete() {
+        guard let entry = lastDeletedEntry else { return }
+        do {
+            try store.add(entry)
+            lastDeletedEntry = nil
+            synchronizeFromStore()
+        } catch { present(error) }
+    }
+
+    func correctElapsed(_ text: String) -> Bool {
+        alertMessage = nil
+        guard let seconds = ElapsedTimeParser.parse(text) else {
+            present(TimeTrackingValidationError.invalidElapsedTime)
+            return false
+        }
+        do {
+            try store.updateActiveElapsed(seconds)
+            synchronizeFromStore()
+            return true
+        } catch { present(error); return false }
+    }
+
+    private func refreshRecentProjects() {
+        var seen = Set<String>()
+        let next = (favoriteCodes + entries.map(\.projectCode)).filter { seen.insert($0).inserted }
+        if recentProjects != next { recentProjects = next }
+    }
+
+    func resumeProject(_ code: String) {
+        let mode = entries.first { $0.projectCode == code }?.mode ?? .deepWork
+        startTimer(projectCode: code, mode: mode)
+    }
+
+    func toggleFavorite(_ code: String) {
+        if favoriteCodes.contains(code) { favoriteCodes.removeAll { $0 == code } }
+        else { favoriteCodes.append(code) }
+        defaults.set(favoriteCodes, forKey: "favoriteProjectCodes")
+        refreshRecentProjects()
     }
 
     func color(for mode: UIWorkMode) -> Color {
@@ -261,7 +343,7 @@ final class TrackerViewModel: ObservableObject {
     }
 
     private func synchronizeFromStore() {
-        entries = store.entries.map { entry in
+        let nextEntries = store.entries.map { entry in
             UIEntry(
                 id: entry.id,
                 projectCode: entry.projectCode,
@@ -271,27 +353,35 @@ final class TrackerViewModel: ObservableObject {
                 focusScore: entry.focusScore
             )
         }
-        .sorted { $0.startDate > $1.startDate }
-
+        if entries != nextEntries { entries = nextEntries }
+        let nextTimer: UIActiveTimer?
         if let active = store.activeTimer {
-            activeTimer = UIActiveTimer(
+            nextTimer = UIActiveTimer(
                 projectCode: active.projectCode,
                 mode: uiMode(active.workMode),
                 startedAt: active.start
             )
-            elapsed = active.elapsed(at: Date())
         } else {
-            activeTimer = nil
-            elapsed = 0
+            nextTimer = nil
         }
+        if activeTimer != nextTimer { activeTimer = nextTimer }
+        refreshRecentProjects()
+        updateClockVisibility()
     }
 
-    private func updateElapsed(at date: Date) {
-        guard let active = store.activeTimer else {
-            if elapsed != 0 { elapsed = 0 }
-            return
-        }
-        elapsed = active.elapsed(at: date)
+    func setPopoverVisible(_ visible: Bool) {
+        popoverVisible = visible
+        updateClockVisibility()
+    }
+
+    func setWorkspaceVisible(_ visible: Bool) {
+        workspaceVisible = visible
+        updateClockVisibility()
+    }
+
+    private func updateClockVisibility() {
+        clock.configure(startedAt: activeTimer?.startedAt,
+                        visible: popoverVisible || workspaceVisible || showElapsedInMenuBar)
     }
 
     private func clippedDuration(of entry: UIEntry, in interval: DateInterval) -> TimeInterval {
@@ -355,6 +445,8 @@ final class TrackerViewModel: ObservableObject {
     private static func colorDefaultsKey(for mode: UIWorkMode) -> String {
         "workModeColor.\(mode.rawValue)"
     }
+
+    private static let showElapsedInMenuBarDefaultsKey = "showElapsedInMenuBar"
 
     private static let projectedActiveEntryID = UUID(
         uuidString: "00000000-0000-0000-0000-000000000000"

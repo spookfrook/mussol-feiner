@@ -106,6 +106,17 @@ public final class TimeTrackingStore: ObservableObject {
         }
     }
 
+    /// Corrects the running session without producing a completed entry.
+    public func updateActiveElapsed(_ duration: TimeInterval, at now: Date = Date()) throws {
+        guard let current = activeTimer else { throw TimeTrackingValidationError.noActiveTimer }
+        guard duration.isFinite, duration >= 0, duration <= 7 * 86400 else {
+            throw TimeTrackingValidationError.invalidElapsedTime
+        }
+        let replacement = try ActiveTimer(projectCode: current.projectCode, workMode: current.workMode,
+                                          start: now.addingTimeInterval(-duration))
+        try mutateAndPersist { activeTimer = replacement }
+    }
+
     @discardableResult
     public func addEntry(
         projectCode: String,
