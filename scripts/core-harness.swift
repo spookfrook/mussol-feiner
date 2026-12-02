@@ -63,6 +63,8 @@ enum MussolFeinerCoreHarness {
         let summary = AnalyticsEngine.summary(entries: reloaded.entries, in: week)
         try expect(summary.totalDuration == 7_200, "Weekly total should include all overlapping time")
         try expect(summary.duration(for: .deepWork) == 3_600, "Deep Work total is incorrect")
+        try expect(summary.duration(forProject: "ONE") == 3_600, "An exact project name should match")
+        try expect(summary.duration(forProject: "one") == 0, "Project names should preserve case")
         try expect(summary.meetingDuration == 1_800, "Meeting total is incorrect")
         try expect(abs((summary.averageFocusScore ?? 0) - 3.0) < 0.0001, "Focus must be duration-weighted")
 

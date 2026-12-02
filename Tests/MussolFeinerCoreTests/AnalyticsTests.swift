@@ -37,7 +37,8 @@ final class AnalyticsTests: XCTestCase {
         XCTAssertEqual(summary.scoredDuration, 3 * 3_600)
         XCTAssertEqual(summary.averageFocusScore ?? 0, 11.0 / 3.0, accuracy: 0.000_001)
         XCTAssertEqual(summary.duration(for: .deepWork), 2 * 3_600)
-        XCTAssertEqual(summary.duration(forProject: "aaa"), 2 * 3_600)
+        XCTAssertEqual(summary.duration(forProject: "AAA"), 2 * 3_600)
+        XCTAssertEqual(summary.duration(forProject: "aaa"), 0)
         XCTAssertEqual(summary.meetingDuration, 10 * 3_600)
     }
 
